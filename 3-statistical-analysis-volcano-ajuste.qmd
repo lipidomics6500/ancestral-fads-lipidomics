@@ -1,0 +1,665 @@
+---
+title: "statistical-analysis"
+author: "mvr"
+format: html
+editor: visual
+---
+
+## Data Imputation and Transformation
+
+This package of code performs some exploratory data analysis and statistical analysis across groups.
+
+```{r read in libraries and data}
+#| echo: false
+#| include: FALSE
+
+library(readxl)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(pheatmap)
+library(RColorBrewer)
+library(ggrepel)
+library(openxlsx)
+```
+
+```{r}
+# CONFIGURACIÓN GLOBAL
+
+# Archivos
+DATA_FILE <- "1-Archivos/FADS_EXP1_lipids.xlsx"
+OUTPUT_DIR1 <- "2-output_final"
+OUTPUT_DIR2 <- "3-figures_final"
+
+
+# Parámetros
+LOG2FC_THRESHOLD <- 0.5
+PVALUE_THRESHOLD <- 0.05
+USE_ADJUSTED_PVALUE <- FALSE
+
+# Crear directorio de salida
+if(!dir.exists(OUTPUT_DIR1)) dir.create(OUTPUT_DIR1)
+if(!dir.exists(OUTPUT_DIR2)) dir.create(OUTPUT_DIR2)
+```
+
+```{r}
+# ============================================
+# ████ PARTE 1: CARGAR Y TRANSPONER DATOS ████
+# ============================================
+
+# ---------- 1. Leer datos originales ----------
+datos <- read_excel(DATA_FILE, sheet = 1)
+
+# Cargar metadata completa con edad y sexo
+metadata_completa <- read.csv("1-Archivos/finaldata.csv") %>%
+  rename_with(tolower) %>%
+  rename(
+    SampleID  = sampleid,
+    GroupName = group,
+    Age      = age,
+    Sex      = sex
+  ) %>%
+  mutate(
+    Sex       = factor(Sex,       levels = c("F", "M")),
+    GroupName = factor(GroupName, levels = c("GG", "GT", "TT"))
+  )
+
+# metadata ligera para PCA y joins
+metadata <- datos[, c("SampleID", "GroupName")]
+
+cat("✓ Datos originales:", nrow(datos), "muestras ×", ncol(datos), "columnas\n")
+cat("✓ Metadata completa:", nrow(metadata_completa), "muestras\n")
+cat("  Edad — media:", round(mean(metadata_completa$Age, na.rm = TRUE), 1),
+    "rango:", min(metadata_completa$Age, na.rm = TRUE), "-", max(metadata_completa$Age, na.rm = TRUE), "\n")
+cat("  Sex:", table(metadata_completa$Sex), "\n")
+
+# ---------- 2. Transponer a matriz lípidos × muestras ----------
+non_lipid_cols <- c(
+  "Number", "ExpNum", "ExpName", "GroupNum", "GroupName", "SampleID"
+)
+
+datos_lipidos <- datos[, c("SampleID", setdiff(names(datos), non_lipid_cols))]
+
+datos_transpuestos <- datos_lipidos %>%
+  pivot_longer(
+    cols      = -SampleID,
+    names_to  = "Lipido",
+    values_to = "Valor"
+  ) %>%
+  pivot_wider(
+    names_from  = SampleID,
+    values_from = Valor
+  )
+
+df <- datos_transpuestos %>%
+  remove_rownames() %>%
+  column_to_rownames(var = "Lipido")
+
+# ---------- 3. Función de imputación ----------
+impute_na_with_noise <- function(row, noise_scale = 0.001, threshold = 0.0001) {
+  if (all(is.na(row))) return(row)
+  min_value     <- min(row, na.rm = TRUE)
+  imputed_value <- max(min_value, threshold)
+  noise         <- runif(length(row), min = -noise_scale, max = noise_scale)
+  idx_na        <- is.na(row)
+  if (any(idx_na)) {
+    row[idx_na] <- pmax(imputed_value + noise[idx_na], threshold)
+  }
+  return(row)
+}
+
+# ---------- 4. Aplicar imputación ----------
+df_mat       <- as.matrix(df)
+mode(df_mat) <- "numeric"
+set.seed(123)
+df_imputed_mat <- t(apply(df_mat, 1, impute_na_with_noise))
+df_imputed     <- as.data.frame(df_imputed_mat)
+
+cat("✓ Imputación realizada. NA restantes:", sum(is.na(df_imputed)), "\n")
+
+df_imputed %>%
+  rownames_to_column(var = "Lipido") %>%
+  write.csv(file.path(OUTPUT_DIR1, "df_imputed.csv"), row.names = FALSE)
+
+cat("✓ Archivo guardado:", file.path(OUTPUT_DIR1, "df_imputed.csv"), "\n")
+cat("  Dimensiones:", nrow(df_imputed), "lípidos ×", ncol(df_imputed), "muestras\n")
+
+# ---------- 5. Función lm ajustado (reemplaza t-test crudo) ----------
+compute_lm_adjusted <- function(lipid_values, meta, g_right, g_left) {
+  idx      <- meta$GroupName %in% c(g_right, g_left)
+  meta_sub <- meta[idx, ]
+  y        <- as.numeric(lipid_values[meta_sub$SampleID])
+  g        <- droplevels(meta_sub$GroupName)
+  edad     <- meta_sub$Age
+  sexo     <- meta_sub$Sex
+
+  if (any(table(g) < 2)) return(c(logFC = NA, pvalue = NA))
+
+  fit <- tryCatch(
+    lm(y ~ g + edad + sexo),
+    error = function(e) NULL
+  )
+  if (is.null(fit)) return(c(logFC = NA, pvalue = NA))
+
+  coefs  <- summary(fit)$coefficients
+  logFC  <- coefs[2, "Estimate"]
+  pvalue <- coefs[2, "Pr(>|t|)"]
+  return(c(logFC = logFC, pvalue = pvalue))
+}
+
+# Look at original Sexo values in metadata_completa
+metadata_completa %>%
+  count(Sex)
+```
+
+```{r}
+# ============================================
+# ████ PARTE 2: PCA ████
+# ============================================
+
+df_t <- t(df_imputed)
+
+# Filtro 1: eliminar columnas con NA o no-finitos
+ok_finitos <- apply(df_t, 2, function(x) all(is.finite(x)))
+
+# Filtro 2: eliminar columnas con varianza cero o casi cero
+varianzas  <- apply(df_t[, ok_finitos], 2, var)
+ok_var     <- varianzas > 1e-10
+
+df_t_filtered <- df_t[, ok_finitos][, ok_var]
+
+cat("✓ Lípidos originales:    ", ncol(df_t), "\n")
+cat("✓ Eliminados por NA/Inf: ", sum(!ok_finitos), "\n")
+cat("✓ Eliminados por var ≈ 0:", sum(!ok_var), "\n")
+cat("✓ Lípidos usados en PCA: ", ncol(df_t_filtered), "\n")
+
+pca_result <- prcomp(df_t_filtered, center = TRUE, scale. = TRUE)
+
+pca_data           <- as.data.frame(pca_result$x)
+pca_data$SampleID  <- rownames(pca_data)
+pca_data           <- pca_data %>% left_join(metadata, by = "SampleID")
+
+group_colors <- c("GG" = "#079C36", "GT" = "#FFD700", "TT" = "#E53935")
+
+pc1_var <- round(summary(pca_result)$importance[2, 1] * 100, 1)
+pc2_var <- round(summary(pca_result)$importance[2, 2] * 100, 1)
+
+p_pca <- ggplot(pca_data, aes(x = PC1, y = PC2, label = SampleID, color = GroupName)) +
+  geom_point(size = 4) +
+  geom_text(vjust = -1, size = 3.5, show.legend = FALSE) +
+  scale_color_manual(values = group_colors) +
+  theme_bw() +
+  labs(
+    title = "PCA of Lipid Samples",
+    x     = paste0("PC1 (", pc1_var, "%)"),
+    y     = paste0("PC2 (", pc2_var, "%)"),
+    color = "Sample Group"
+  )
+
+print(p_pca)
+```
+
+```{r}
+# ============================================
+# ████ PARTE 3: LOG2 ████
+# ============================================
+# ── Filtrar filas cuyos rownames terminan en "_2" ─────────────────────────────
+df_imputed <- df_imputed[!str_detect(rownames(df_imputed), "_2$"), ]
+
+# ── Gate keeper ────────────────────────────────────────────────────────────────
+stopifnot(
+  "ERROR: Se esperaban 1571 filas tras eliminar especies '_2'" =
+    nrow(df_imputed) == 1571
+)
+
+message("✔ Gate keeper OK: ", nrow(df_imputed), " especies retenidas.")
+
+  
+df_imp_log2 <- as.data.frame(lapply(df_imputed, function(x) log2(x)))
+
+rownames(df_imp_log2) <- rownames(df_imputed)
+
+```
+
+```{r}
+# ============================================
+# ████ MATERIALIZAR NOMBRES Y CLASES ████
+# ============================================
+
+df_imp_log2 <- df_imp_log2 %>%
+  tibble::rownames_to_column(var = "Lipido")
+
+get_lipid_class <- function(lipid_name) {
+  x   <- trimws(as.character(lipid_name))
+  cls <- sub("^([A-Za-z0-9]+).*", "\\1", x)
+  toupper(cls)
+}
+
+df_imp_log2$Class <- get_lipid_class(df_imp_log2$Lipido)
+```
+
+```{r}
+# ============================================
+# ████ PARTE 4: AUTO-DETECTAR GRUPOS ████
+# ============================================
+
+unique_groups <- unique(metadata$GroupName)
+
+groups_list        <- lapply(unique_groups, function(g) {
+  metadata$SampleID[metadata$GroupName == g]
+})
+names(groups_list) <- unique_groups
+```
+
+```{r}
+# ============================================
+# ████ PARTE 5 + 6: LOG2FC Y P-VALUES AJUSTADOS ████
+# ============================================
+
+
+message("✔ Gate keeper OK: ", nrow(df_imp_log2), " especies lipídicas retenidas.")
+
+geno_priority <- c("GG" = 1, "GT" = 2, "TT" = 3)
+pairs         <- t(combn(unique_groups, 2))
+
+# Alinear metadata con columnas de df_imp_log2
+sample_cols   <- colnames(df_imp_log2)[colnames(df_imp_log2) %in% metadata_completa$SampleID]
+meta_alineada <- metadata_completa %>%
+  filter(SampleID %in% sample_cols) %>%
+  arrange(match(SampleID, sample_cols))
+
+stopifnot(all(meta_alineada$SampleID == sample_cols))
+cat("✓ Muestras alineadas entre lipidómica y metadata:", length(sample_cols), "\n")
+
+for (k in seq_len(nrow(pairs))) {
+  gA <- pairs[k, 1]
+  gB <- pairs[k, 2]
+
+  if (geno_priority[gA] > geno_priority[gB]) {
+    g_right <- gA; g_left <- gB
+  } else {
+    g_right <- gB; g_left <- gA
+  }
+
+  log2fc_col   <- paste0("log2FC_", g_right, "_vs_", g_left)
+  pvalue_col   <- paste0("pvalue_", g_right, "_vs_", g_left)
+  padj_col     <- paste0("padj_",   g_right, "_vs_", g_left)
+  neglog10_col <- paste0("neglog10padj_", g_right, "_vs_", g_left)
+  flag_col     <- paste0("Flag_",   g_right, "_vs_", g_left)
+
+  cat("Corriendo modelo ajustado:", g_right, "vs", g_left, "...\n")
+
+  res_mat <- t(apply(
+    df_imp_log2[, sample_cols, drop = FALSE],
+    1,
+    compute_lm_adjusted,
+    meta    = meta_alineada,
+    g_right = g_right,
+    g_left  = g_left
+  ))
+
+  df_imp_log2[[log2fc_col]] <- res_mat[, "logFC"]
+  df_imp_log2[[pvalue_col]] <- res_mat[, "pvalue"]
+
+  df_imp_log2[[padj_col]] <- p.adjust(
+    df_imp_log2[[pvalue_col]],
+    method = ifelse(USE_ADJUSTED_PVALUE, "BH", "none")
+  )
+
+  df_imp_log2[[neglog10_col]] <- -log10(df_imp_log2[[padj_col]])
+  df_imp_log2[[neglog10_col]][is.infinite(df_imp_log2[[neglog10_col]])] <- 10
+
+  df_imp_log2[[flag_col]] <- dplyr::case_when(
+    df_imp_log2[[padj_col]] < PVALUE_THRESHOLD &
+      df_imp_log2[[log2fc_col]] >  LOG2FC_THRESHOLD ~  1,
+    df_imp_log2[[padj_col]] < PVALUE_THRESHOLD &
+      df_imp_log2[[log2fc_col]] < -LOG2FC_THRESHOLD ~ -1,
+    TRUE ~ 0
+  )
+
+  n_up   <- sum(df_imp_log2[[flag_col]] ==  1, na.rm = TRUE)
+  n_down <- sum(df_imp_log2[[flag_col]] == -1, na.rm = TRUE)
+  cat("✓", g_right, "vs", g_left, "→", n_up, "↑ ", n_down, "↓\n")
+}
+```
+
+```{r}
+# ============================================
+# ████ VOLCANO PLOTS ████
+# ============================================
+
+# --- Verificar columnas Lipido y Class ---
+if (!("Lipido" %in% colnames(df_imp_log2)) ||
+    is.null(df_imp_log2$Lipido) ||
+    length(df_imp_log2$Lipido) == 0) {
+  df_imp_log2$Lipido <- rownames(df_imp_log2)
+}
+
+if (!("Class" %in% colnames(df_imp_log2)) ||
+    is.null(df_imp_log2$Class) ||
+    length(df_imp_log2$Class) != nrow(df_imp_log2)) {
+  df_imp_log2$Class <- get_lipid_class(df_imp_log2$Lipido)
+}
+
+# --- Paleta por familia biológica ---
+class_colors <- c(
+  CE     = "#FF4D4D",
+  CER    = "#E8000D",
+  HEXCER = "#C0001A",
+  LACCER = "#990014",
+  SM     = "#FF8FA3",
+  LPC    = "#00E5CC",
+  LPE    = "#00C2A8",
+  LPG    = "#009E85",
+  LPI    = "#007A63",
+  LPS    = "#005742",
+  PA     = "#4DA6FF",
+  PC     = "#1A7FFF",
+  PE     = "#0060D4",
+  PEP    = "#0047A0",
+  PEO    = "#00308A",
+  PG     = "#7B5EA7",
+  PI     = "#9B59B6",
+  PS     = "#6C3483",
+  DG     = "#FFBBFF",
+  TG     = "#FB61D7",
+  FA     = "#CD8C95"
+)
+
+# --- Orden de leyenda por familia biológica ---
+orden_clases <- c(
+  "CE", "CER", "HEXCER", "LACCER", "SM",
+  "LPC", "LPE", "LPG", "LPI", "LPS",
+  "PA", "PC", "PE", "PEP", "PEO", "PG", "PI", "PS",
+  "DG", "TG", "FA"
+)
+
+# --- Tamaños de texto para publicación (5–7pt) ---
+BASE_SIZE     <- 7
+REPEL_SIZE_MM <- 5 * 0.352778   # 5pt → mm
+ANNOT_SIZE_MM <- 6 * 0.352778   # 6pt → mm
+FONT_FAMILY   <- "sans"
+
+# --- Comparaciones con dirección fija ---
+comparisons_oriented <- list(
+  c("GT", "GG"),
+  c("TT", "GT"),
+  c("TT", "GG")
+)
+
+for (cmp in comparisons_oriented) {
+
+  g_right <- cmp[1]
+  g_left  <- cmp[2]
+
+  log2fc_col   <- paste0("log2FC_", g_right, "_vs_", g_left)
+  pval_col     <- paste0("pvalue_", g_right, "_vs_", g_left)
+  padj_col     <- paste0("padj_",   g_right, "_vs_", g_left)
+  neglog10_col <- paste0("neglog10padj_", g_right, "_vs_", g_left)
+
+  if (!all(c(log2fc_col, padj_col, neglog10_col) %in% colnames(df_imp_log2))) {
+    cat("⚠️ Faltan columnas para:", g_right, "vs", g_left, "\n")
+    next
+  }
+
+  plot_data <- tibble(
+    Lipido = df_imp_log2$Lipido,
+    Class  = df_imp_log2$Class,
+    logFC  = df_imp_log2[[log2fc_col]],
+    pvalue = df_imp_log2[[pval_col]]
+  ) %>%
+    filter(is.finite(logFC), is.finite(pvalue), !is.na(pvalue), pvalue > 0) %>%
+    mutate(
+      neglog10p = -log10(pvalue),
+      Class     = factor(Class, levels = orden_clases)
+    )
+
+  top30 <- plot_data %>%
+    mutate(
+      score = neglog10p * abs(logFC),
+      side  = if_else(logFC >= 0, "RIGHT", "LEFT")
+    ) %>%
+    group_by(side) %>%
+    arrange(desc(score), .by_group = TRUE) %>%
+    slice_head(n = 10) %>%
+    ungroup()
+
+  x_pad <- 0.35
+  x_min <- min(plot_data$logFC, na.rm = TRUE) - x_pad
+  x_max <- max(plot_data$logFC, na.rm = TRUE) + x_pad
+
+  #label_left  <- paste("Higher in", g_left)
+  #label_right <- paste("Higher in", g_right)
+
+  p <- ggplot(plot_data, aes(x = logFC, y = neglog10p)) +
+    geom_point(
+      aes(fill = Class),
+      shape = 21, color = "black", size = 1.2,
+      alpha = 0.55, stroke = 0.15
+    ) +
+    geom_hline(
+      yintercept = -log10(PVALUE_THRESHOLD),
+      linetype = "dashed", linewidth = 0.3
+    ) +
+    geom_vline(
+      xintercept = c(-LOG2FC_THRESHOLD, LOG2FC_THRESHOLD),
+      linetype = "dashed", linewidth = 0.3
+    ) +
+    annotate(
+      "text", x = -Inf, y = Inf,
+      label = label_left,
+      hjust = -0.1, vjust = 1.2,
+      size = ANNOT_SIZE_MM,
+      fontface = "italic",
+      family = FONT_FAMILY,
+      color = "black"
+    ) +
+    annotate(
+      "text", x = Inf, y = Inf,
+      label = label_right,
+      hjust = 1.1, vjust = 1.2,
+      size = ANNOT_SIZE_MM,
+      fontface = "italic",
+      family = FONT_FAMILY,
+      color = "black"
+    ) +
+  ggrepel::geom_text_repel(
+  data = top30 %>% filter(side == "LEFT"),
+  aes(label = Lipido),
+  xlim = c(x_min, 0),
+  nudge_x = -0.25,
+  direction = "y",
+  force = 25, force_pull = 0,
+  box.padding = 0.8, point.padding = 0.35,
+  min.segment.length = 0, max.overlaps = Inf,
+  segment.color  = NA,       
+  size = REPEL_SIZE_MM,
+  family = FONT_FAMILY,
+  color = "black", show.legend = FALSE
+) +
+ggrepel::geom_text_repel(
+  data = top30 %>% filter(side == "RIGHT"),
+  aes(label = Lipido),
+  xlim = c(0, x_max),
+  nudge_x = 0.25,
+  direction = "y",
+  force = 25, force_pull = 0,
+  box.padding = 0.8, point.padding = 0.35,
+  min.segment.length = 0, max.overlaps = Inf,
+  segment.color  = NA,       
+  size = REPEL_SIZE_MM,
+  family = FONT_FAMILY,
+  color = "black", show.legend = FALSE
+    ) +
+    coord_cartesian(xlim = c(x_min, x_max)) +
+    theme_classic(base_size = BASE_SIZE, base_family = FONT_FAMILY) +
+    theme(
+      axis.title       = element_text(size = 7, family = FONT_FAMILY),
+      axis.text        = element_text(size = 6, family = FONT_FAMILY),
+      axis.line        = element_line(linewidth = 0.3),
+      axis.ticks       = element_line(linewidth = 0.3),
+      legend.position  = "right",
+      legend.key.size  = unit(0.25, "cm"),
+      legend.spacing.y = unit(0.08, "cm"),
+      legend.text      = element_text(size = 5, family = FONT_FAMILY),
+      legend.title     = element_text(size = 6, family = FONT_FAMILY),
+      plot.title       = element_text(size = 7, family = FONT_FAMILY),
+      plot.background  = element_rect(fill = "white", color = NA),
+      panel.background = element_rect(fill = "white", color = NA)
+    ) +
+    guides(fill = guide_legend(ncol = 1)) +
+    labs(
+      title = NULL,
+      x     = "log2FC",
+      y     = expression(-log[10](italic(p)~"-value")),
+      fill  = "Lipid class"
+    )
+
+  # --- Guardar como PDF vectorial ---
+  fname <- paste0("volcano_byClass_1", g_right, "_vs_", g_left, ".pdf")
+  ggsave(
+    file.path(OUTPUT_DIR2, fname),
+    plot   = p,
+    device = cairo_pdf,
+    width  = 90,
+    height = 65,
+    units  = "mm"
+  )
+  cat("✓ Guardado (PDF vectorial):", fname, "\n")
+}
+# Al final del loop, guarda el último o el que quieras como panel A
+saveRDS(p, file = file.path(OUTPUT_DIR2, "volcano_TT_vs_GG.rds"))
+
+# --- Guardar como SVG vectorial ---
+  fname <- paste0("volcano_byClass_1", g_right, "_vs_", g_left, ".svg")
+  ggsave(
+    file.path(OUTPUT_DIR2, fname),
+    plot   = p,
+    device = svg,
+    width  = 89,
+    height = 65,
+    units  = "mm",
+    bg = "white"
+  )
+  cat("✓ Guardado (SVG vectorial):", fname, "\n")
+
+```
+
+```{r}
+# ============================================
+# ████ PARTE 8B: CONTRIBUCIÓN EDAD Y SEXO ████
+# ============================================
+
+library(car)  # para Anova tipo II
+
+covariable_results <- lapply(seq_len(nrow(df_imp_log2)), function(i) {
+  
+  lipid_values <- df_imp_log2[i, sample_cols]
+  y    <- as.numeric(lipid_values)
+  edad <- meta_alineada$Age
+  sexo <- meta_alineada$Sex
+  
+  if (sum(!is.na(y)) < 5) return(NULL)
+  
+  fit <- tryCatch(lm(y ~ edad + sexo), error = function(e) NULL)
+  if (is.null(fit)) return(NULL)
+  
+  coefs  <- summary(fit)$coefficients
+  r2     <- summary(fit)$r.squared
+  r2_adj <- summary(fit)$adj.r.squared
+  
+  # R² parcial por covariable (tipo II SS)
+  ss     <- tryCatch(Anova(fit, type = 2)$`Sum Sq`, error = function(e) c(NA, NA, NA))
+  ss_total_model <- sum(ss[1:2], na.rm = TRUE)
+  
+  tibble(
+    Lipido          = df_imp_log2$Lipido[i],
+    Class           = df_imp_log2$Class[i],
+    # Edad
+    beta_age        = coefs["edad",  "Estimate"],
+    pvalue_age      = coefs["edad",  "Pr(>|t|)"],
+    partial_r2_age  = ss[1] / (ss[1] + ss[length(ss)]),
+    # Sexo
+    beta_sex        = coefs["sexoM", "Estimate"],
+    pvalue_sex      = coefs["sexoM", "Pr(>|t|)"],
+    partial_r2_sex  = ss[2] / (ss[2] + ss[length(ss)]),
+    # Modelo completo
+    R2              = r2,
+    R2_adj          = r2_adj
+  )
+})
+
+df_covariables <- bind_rows(covariable_results)
+
+# Ajuste FDR
+df_covariables <- df_covariables %>%
+  mutate(
+    padj_age = p.adjust(pvalue_age, method = "BH"),
+    padj_sex = p.adjust(pvalue_sex, method = "BH")
+  )
+
+# Guardar
+write.csv(df_covariables,
+          file.path(OUTPUT_DIR1, "covariate_contribution_age_sex.csv"),
+          row.names = FALSE)
+
+cat("✓ Guardado: covariate_contribution_age_sex.csv\n")
+cat("  Lípidos con edad significativa (FDR<0.05):",
+    sum(df_covariables$padj_age < 0.05, na.rm = TRUE), "\n")
+cat("  Lípidos con sexo significativo (FDR<0.05):",
+    sum(df_covariables$padj_sex < 0.05, na.rm = TRUE), "\n")
+```
+
+```{r}
+# ============================================
+# ████ RESIDUALES AJUSTADOS PARA LIPIDR ████
+# ============================================
+
+cat("Calculando residuales ajustados por edad y sexo...\n")
+
+df_matrix <- as.matrix(df_imp_log2[, sample_cols])
+age      <- meta_alineada$Age
+sex      <- meta_alineada$Sex
+
+df_residuales_mat <- t(apply(df_matrix, 1, function(y) {
+  if (sum(!is.na(y)) < 5) return(rep(NA, length(y)))
+  fit <- tryCatch(
+    lm(y ~ age + sex),
+    error = function(e) NULL
+  )
+  if (is.null(fit)) return(rep(NA, length(y)))
+  # Residuales + grand mean para preservar escala log2
+  residuals(fit) + mean(y, na.rm = TRUE)
+}))
+
+colnames(df_residuales_mat) <- sample_cols
+rownames(df_residuales_mat) <- df_imp_log2$Lipido
+
+df_residuales <- as.data.frame(df_residuales_mat)
+
+cat("✓ Residuales calculados. NA restantes:", sum(is.na(df_residuales)), "\n")
+
+# Guardar para lipidr
+output_residuales <- file.path(OUTPUT_DIR1, "residuales_ajustados_lipidr.csv")
+write.csv(df_residuales, output_residuales, row.names = TRUE)
+cat("✓ Guardado:", basename(output_residuales), "\n")
+```
+
+```{r}
+# ============================================
+# ████ PARTE 9: GUARDAR RESULTADOS ████
+# ============================================
+
+output_file_stats <- file.path(OUTPUT_DIR1, "stat_results_logfc_0.5.csv")
+write.csv(df_imp_log2, output_file_stats, row.names = FALSE)
+cat("✓ Guardado:", basename(output_file_stats), "\n")
+
+if (exists("pca_data")) {
+  output_file_pca <- file.path(OUTPUT_DIR1, "PCA_coordinates.csv")
+  write.csv(pca_data, output_file_pca, row.names = FALSE)
+  cat("✓ Guardado:", basename(output_file_pca), "\n")
+} else {
+  cat("⚠️ pca_data no existe. No se guardó PCA_coordinates.csv\n")
+}
+```

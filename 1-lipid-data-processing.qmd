@@ -1,0 +1,850 @@
+---
+title: "lipid-data-processing"
+author: "mto"
+format: html
+editor: visual
+---
+
+## Data Processing Overview {#Overview .data .processing, .statistics}
+
+This document serves to support the processing of raw lipid intensity values prior to statistical analysis. Specifically, this document supports the normalization of raw intensity outputs from the Shotgun Lipidomics Analyzer (SLA) version 1.3 and additional clean-up of data.
+
+### Add Packages, Read in Data
+
+This section reads in the required packages for this project. It also reads in required data.
+
+```{r}
+#| echo: false
+#| include: FALSE
+
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(ggplot2)
+library(janitor)
+library(purrr) 
+
+#read df with descriptive sample names
+SampleSubmissionForm_Map <- read_excel("SampleSubmissionForm_Map1.xlsx", sheet = 1, col_names = TRUE)
+SampleSubmissionForm_Map <- SampleSubmissionForm_Map %>% row_to_names(row_number = 1)
+
+#read species dictionaries for Methods 1 and 2
+M1_sp_dict <- read_excel("SLA/spname_dict_V4_1.31.xlsx", sheet = 1)
+M2_sp_dict <- read_excel("SLA/spname_dict_V4_1.31.xlsx", sheet = 2)
+
+#read standard dictionaries for Methods 1 and 2
+M1_std_dict <- read_excel("SLA/standard_dict_V4_1.31_incmnsz.xlsx", sheet = 1)
+M2_std_dict <- read_excel("SLA/standard_dict_V4_1.31_incmnsz.xlsx", sheet = 2)
+
+#read intensity data from Methods 1 and 2
+## be sure to name 1st column as "Name" and match ID #'s to sample submission form before reading in
+M1_int <- read_excel("FADS_intensity.xlsx", sheet = 1)
+M2_int <- read_excel("FADS_intensity.xlsx", sheet = 2)
+```
+
+### Un-normalized Intensity Data
+
+This section re-formats intensity files, renames samples based on descriptive IDs from the **Samples Submission Form Map**, and generates graphs of un-normalized lipid data for **Method 1** and **Method 2**:
+
+```{r clean int data}
+#| echo: false
+
+# Trim whitespace and ensure characters are properly formatted
+SampleSubmissionForm_Map$Sample <- trimws(as.character(SampleSubmissionForm_Map$Sample))
+SampleSubmissionForm_Map$SampleID <- trimws(as.character(SampleSubmissionForm_Map$SampleID))
+
+#rename intensity data samples to descriptive names
+name_map <- setNames(SampleSubmissionForm_Map$SampleID, SampleSubmissionForm_Map$Sample)
+
+
+#transpose M1_int data
+M1_int <- t(M1_int)
+M1_int<- as.data.frame(M1_int)
+
+#re-name rows with numerical ID
+M1_int <- M1_int %>% row_to_names(row_number = 1)
+
+#clean M1_int column names
+colnames(M1_int) <- trimws(colnames(M1_int))
+new_colnames <- colnames(M1_int)
+matched_indices <- match(new_colnames, SampleSubmissionForm_Map$Sample)
+
+# Replace matched column names
+new_colnames[!is.na(matched_indices)] <- SampleSubmissionForm_Map$SampleID[matched_indices[!is.na(matched_indices)]]
+
+colnames(M1_int) <- new_colnames
+
+#transpose M2_int data
+M2_int <- t(M2_int)
+M2_int<- as.data.frame(M2_int)
+
+#re-name rows with numerical ID
+M2_int <- M2_int %>% row_to_names(row_number = 1)
+
+#clean M1_int column names
+colnames(M2_int) <- trimws(colnames(M2_int))
+new_colnames <- colnames(M2_int)
+matched_indices <- match(new_colnames, SampleSubmissionForm_Map$Sample)
+
+# Replace matched column names
+new_colnames[!is.na(matched_indices)] <- SampleSubmissionForm_Map$SampleID[matched_indices[!is.na(matched_indices)]]
+
+colnames(M2_int) <- new_colnames
+```
+
+```{r M1 graph un-normalized data}
+#| echo: false
+#| include: TRUE
+
+# Convert row names (lipids) to a column
+M1_int$Lipid <- rownames(M1_int)
+
+# Convert from wide to long format
+M1_int_long <- M1_int %>%
+  pivot_longer(cols = -Lipid, names_to = "Sample", values_to = "Intensity")
+
+# Apply log2 transformation (adding 1 to avoid log(0) issues)
+M1_int_long <- M1_int_long %>%
+  mutate(Log2_Intensity = log2(Intensity + 1)) 
+
+# Define sample groups
+M1_int_long <- M1_int_long %>%
+  mutate(Sample_Group = case_when(
+    grepl("^GG", Sample) ~ "GG",
+    grepl("^GT", Sample) ~ "GT",
+    grepl("^TT", Sample) ~ "TT"
+  ))
+
+# Define colors for sample groups
+group_colors <- c("GG" = "#10B075", "GT" = "#B07510", "TT" = "#7510B0")
+
+# Boxplot
+ggplot(M1_int_long, aes(x = Sample, y = Log2_Intensity, fill = Sample_Group)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.7) +  # Boxplot
+  scale_fill_manual(values = group_colors) +
+  theme_bw() +  # Clean theme
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5)) +  # Rotate x labels
+  labs(title = "Method 1 Lipid Log2Intensity Distribution by Sample",
+       x = "Sample",
+       y = "Intensity")
+```
+
+```{r M2 graph un-normalized data}
+#| echo: false
+#| include: TRUE
+
+# Convert row names (lipids) to a column
+M2_int$Lipid <- rownames(M2_int)
+
+# Convert from wide to long format
+M2_int_long <- M2_int %>%
+  pivot_longer(cols = -Lipid, names_to = "Sample", values_to = "Intensity")
+
+# Apply log2 transformation (adding 1 to avoid log(0) issues)
+M2_int_long <- M2_int_long %>%
+  mutate(Log2_Intensity = log2(Intensity + 1)) 
+
+
+# Define sample groups
+M2_int_long <- M2_int_long %>%
+  mutate(Sample_Group = case_when(
+    grepl("^GG", Sample) ~ "GG",
+    grepl("^GT", Sample) ~ "GT",
+    grepl("^TT", Sample) ~ "TT"
+  ))
+
+# Define colors for sample groups
+group_colors <- c("GG" = "#10B075", "GT" = "#B07510", "TT" = "#7510B0")
+
+# Boxplot
+ggplot(M2_int_long, aes(x = Sample, y = Log2_Intensity, fill = Sample_Group)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.7) +  # Boxplot
+  scale_fill_manual(values = group_colors) +
+  theme_bw() +  # Clean theme
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5)) +  # Rotate x labels
+  labs(title = "Method 2 Lipid Log2Intensity Distribution by Sample",
+       x = "Sample",
+       y = "Intensity")
+
+
+```
+
+### Normalizing Lipid Species to Standards
+
+This section maps names of samples and standards for normalizing data.
+
+```{r M1 norm}
+
+any(duplicated(M1_int$Lipid))  # Returns TRUE if there are duplicates
+any(duplicated(M1_std_dict$SpName))  # Returns TRUE if there are duplicates
+
+#Match names of columns
+colnames(M1_std_dict)[colnames(M1_std_dict) == "SpName"] <- "Lipid"
+
+# Sort both dataframes by 'Lipid'
+M1_int <- M1_int[order(M1_int$Lipid), ]
+M1_std_dict <- M1_std_dict[order(M1_std_dict$Lipid), ]
+
+M1_int$StdName <- merge(M1_int, M1_std_dict[, c("Lipid", "StdName")], by = "Lipid", all.x = TRUE)$StdName
+
+
+M1_int_std <- M1_int[grep("^d", M1_int$Lipid), ]
+M1_int_sp <- M1_int[!grepl("^d", M1_int$Lipid), ]
+
+M1_int_all <- merge(M1_int_sp, M1_int_std[, c("Lipid", "GG1",
+"GG2",
+"GG3",
+"TT1",
+"GG4",
+"GG5",
+"GG6",
+"GG7",
+"GG8",
+"GG9",
+"GG10",
+"TT2",
+"TT3",
+"GG11",
+"GG12",
+"GG13",
+"GT1",
+"GG14",
+"GG15",
+"GT2",
+"GT3",
+"GT4",
+"GT5",
+"GG16",
+"GG17",
+"TT4",
+"TT5",
+"GT6",
+"GG18",
+"TT6",
+"GG19",
+"TT7",
+"GG20",
+"GT7",
+"GG21",
+"TT8",
+"GG22",
+"GG23",
+"GG24",
+"GT8",
+"GT9",
+"GG25",
+"GG26",
+"TT9",
+"TT10",
+"GG27",
+"GT10",
+"GT11",
+"GT12",
+"GG28",
+"GT13",
+"TT11",
+"TT12",
+"TT13",
+"GT14",
+"GT15",
+"GG29",
+"GG30",
+"GT16",
+"GT17",
+"GT18",
+"GG31",
+"GT19",
+"GG32",
+"GT20",
+"TT14",
+"GG33",
+"GG34",
+"TT15",
+"GG35",
+"GT21",
+"GT22",
+"GT23",
+"GT24",
+"GT25",
+"GG36",
+"TT16",
+"GG37",
+"GT26",
+"TT17",
+"TT18",
+"TT19",
+"TT20",
+"GG38",
+"TT21",
+"GT27",
+"GG39",
+"GG40",
+"TT22",
+"GG41",
+"GT28",
+"GT29",
+"TT23",
+"GT30",
+"GG42",
+"GG43",
+"TT24",
+"TT25",
+"GG44",
+"GT31",
+"GT32",
+"TT26",
+"TT27",
+"GG45",
+"GT33",
+"GG46",
+"GT34",
+"GG47",
+"GT35",
+"GG48",
+"TT28",
+"GT36",
+"TT29",
+"GG49",
+"TT30",
+"TT31",
+"GT37",
+"GT38",
+"TT32",
+"TT33",
+"TT34",
+"TT35",
+"GT39",
+"GG50",
+"GT40",
+"GT41",
+"TT36",
+"GT42",
+"TT37",
+"GG51",
+"TT38",
+"GT43",
+"GT44",
+"TT39",
+"GG52",
+"TT40",
+"TT41",
+"GT45",
+"GT46",
+"GT47",
+"GT48",
+"GT49",
+"GT50",
+"GT51",
+"GG53",
+"GG54",
+"GG55",
+"GT52",
+"GT53",
+"GG56",
+"GT54",
+"GT55",
+"GG57",
+"GG64",
+"GG65",
+"GT56",
+"TT42",
+"TT43",
+"GG66",
+"GT57",
+"GT58",
+"TT44",
+"TT45",
+"TT46",
+"GG67",
+"GT59",
+"GG68",
+"GG69",
+"GT60",
+"GG70",
+"TT47",
+"GT61",
+"GG71",
+"TT48",
+"GT62",
+"TT49",
+"TT50",
+"GG72",
+"GG73",
+"GT63",
+"GT64",
+"GT65",
+"GT66",
+"TT51",
+"GG74",
+"GT67",
+"GG75",
+"GT68",
+"TT52",
+"TT53",
+"GG76",
+"TT54",
+"TT55",
+"GG77",
+"GG78",
+"GT69",
+"GT70",
+"TT56",
+"GG79",
+"TT57",
+"TT58",
+"GT71",
+"GG80",
+"GT72",
+"GG81",
+"TT59",
+"TT60",
+"TT61",
+"TT62",
+"GT73",
+"GG82",
+"GG83",
+"GG84",
+"GT74",
+"GT75",
+"GG85",
+"GG86",
+"TT63",
+"GT76",
+"TT64",
+"TT65",
+"TT66",
+"GT77",
+"GG87",
+"TT67",
+"TT68",
+"GT78",
+"GG88",
+"GG89",
+"TT69",
+"GG90",
+"TT70"
+)], by.x = "StdName", by.y = "Lipid", all.x = TRUE)
+
+# Identify sample columns (e.g., columns starting with 'cer', 'tu', etc.)
+sample_columns <- grep("^(GG|GT|TT).*\\.x$", colnames(M1_int_all), value = TRUE)
+
+# Identify columns ending in .x and .y
+x_cols <- grep("\\.x$", colnames(M1_int_all), value = TRUE)
+y_cols <- gsub("\\.x$", ".y", x_cols)  # Create corresponding .y column names
+
+# Perform element-wise division for matching columns
+for (i in seq_along(x_cols)) {
+  M1_int_all[[x_cols[i]]] <- M1_int_all[[x_cols[i]]] / M1_int_all[[y_cols[i]]]
+}
+
+# Optional: Remove the .x suffix from column names for clarity
+colnames(M1_int_all) <- gsub("\\.x$", "", colnames(M1_int_all))
+
+M1_int_stdnorm <- M1_int_all %>% 
+  select(-StdName, -matches("\\.y$"))
+M1_int_stdnorm[M1_int_stdnorm == 0] <- NA
+
+
+# Merge the "Con" column from M2_std_dict into M2_int_all using StdName
+M1_conc <- merge(M1_int_all, M1_std_dict[, c("Lipid", "Con")], 
+                    by.x = "StdName", by.y = "Lipid", all.x = TRUE)
+
+# Identify sample columns that need to be multiplied by "Con"
+sample_columns <- grep("^(GG|GT|TT).*", colnames(M1_int_all), value = TRUE)
+
+# Multiply each sample column by the corresponding "Con" value
+for (col in sample_columns) {
+  M1_conc[[col]] <- M1_conc[[col]] * M1_conc$Con
+}
+
+# Remove the "Con" column after multiplication if no longer needed
+M1_conc$Con <- NULL
+
+M1_conc <- M1_conc %>%
+  select(-StdName, -matches("\\.y$"))
+M1_conc[M1_conc == 0] <- NA
+
+
+
+```
+
+```{r M2 norm}
+
+any(duplicated(M2_int$Lipid))  # Returns TRUE if there are duplicates
+any(duplicated(M2_std_dict$SpName))  # Returns TRUE if there are duplicates
+
+#Match names of columns
+colnames(M2_std_dict)[colnames(M2_std_dict) == "SpName"] <- "Lipid"
+
+# Sort both dataframes by 'Lipid'
+M2_int <- M2_int[order(M2_int$Lipid), ]
+M2_std_dict <- M2_std_dict[order(M2_std_dict$Lipid), ]
+
+M2_int$StdName <- merge(M2_int, M2_std_dict[, c("Lipid", "StdName")], by = "Lipid", all.x = TRUE)$StdName
+
+
+M2_int_std <- M2_int[grep("^d", M2_int$Lipid), ]
+M2_int_sp <- M2_int[!grepl("^d", M2_int$Lipid), ]
+
+M2_int_all <- merge(M2_int_sp, M2_int_std[, c("Lipid", "GG1",
+"GG2",
+"GG3",
+"TT1",
+"GG4",
+"GG5",
+"GG6",
+"GG7",
+"GG8",
+"GG9",
+"GG10",
+"TT2",
+"TT3",
+"GG11",
+"GG12",
+"GG13",
+"GT1",
+"GG14",
+"GG15",
+"GT2",
+"GT3",
+"GT4",
+"GT5",
+"GG16",
+"GG17",
+"TT4",
+"TT5",
+"GT6",
+"GG18",
+"TT6",
+"GG19",
+"TT7",
+"GG20",
+"GT7",
+"GG21",
+"TT8",
+"GG22",
+"GG23",
+"GG24",
+"GT8",
+"GT9",
+"GG25",
+"GG26",
+"TT9",
+"TT10",
+"GG27",
+"GT10",
+"GT11",
+"GT12",
+"GG28",
+"GT13",
+"TT11",
+"TT12",
+"TT13",
+"GT14",
+"GT15",
+"GG29",
+"GG30",
+"GT16",
+"GT17",
+"GT18",
+"GG31",
+"GT19",
+"GG32",
+"GT20",
+"TT14",
+"GG33",
+"GG34",
+"TT15",
+"GG35",
+"GT21",
+"GT22",
+"GT23",
+"GT24",
+"GT25",
+"GG36",
+"TT16",
+"GG37",
+"GT26",
+"TT17",
+"TT18",
+"TT19",
+"TT20",
+"GG38",
+"TT21",
+"GT27",
+"GG39",
+"GG40",
+"TT22",
+"GG41",
+"GT28",
+"GT29",
+"TT23",
+"GT30",
+"GG42",
+"GG43",
+"TT24",
+"TT25",
+"GG44",
+"GT31",
+"GT32",
+"TT26",
+"TT27",
+"GG45",
+"GT33",
+"GG46",
+"GT34",
+"GG47",
+"GT35",
+"GG48",
+"TT28",
+"GT36",
+"TT29",
+"GG49",
+"TT30",
+"TT31",
+"GT37",
+"GT38",
+"TT32",
+"TT33",
+"TT34",
+"TT35",
+"GT39",
+"GG50",
+"GT40",
+"GT41",
+"TT36",
+"GT42",
+"TT37",
+"GG51",
+"TT38",
+"GT43",
+"GT44",
+"TT39",
+"GG52",
+"TT40",
+"TT41",
+"GT45",
+"GT46",
+"GT47",
+"GT48",
+"GT49",
+"GT50",
+"GT51",
+"GG53",
+"GG54",
+"GG55",
+"GT52",
+"GT53",
+"GG56",
+"GT54",
+"GT55",
+"GG57",
+"GG64",
+"GG65",
+"GT56",
+"TT42",
+"TT43",
+"GG66",
+"GT57",
+"GT58",
+"TT44",
+"TT45",
+"TT46",
+"GG67",
+"GT59",
+"GG68",
+"GG69",
+"GT60",
+"GG70",
+"TT47",
+"GT61",
+"GG71",
+"TT48",
+"GT62",
+"TT49",
+"TT50",
+"GG72",
+"GG73",
+"GT63",
+"GT64",
+"GT65",
+"GT66",
+"TT51",
+"GG74",
+"GT67",
+"GG75",
+"GT68",
+"TT52",
+"TT53",
+"GG76",
+"TT54",
+"TT55",
+"GG77",
+"GG78",
+"GT69",
+"GT70",
+"TT56",
+"GG79",
+"TT57",
+"TT58",
+"GT71",
+"GG80",
+"GT72",
+"GG81",
+"TT59",
+"TT60",
+"TT61",
+"TT62",
+"GT73",
+"GG82",
+"GG83",
+"GG84",
+"GT74",
+"GT75",
+"GG85",
+"GG86",
+"TT63",
+"GT76",
+"TT64",
+"TT65",
+"TT66",
+"GT77",
+"GG87",
+"TT67",
+"TT68",
+"GT78",
+"GG88",
+"GG89",
+"TT69",
+"GG90",
+"TT70")], by.x = "StdName", by.y = "Lipid", all.x = TRUE)
+
+# Identify sample columns (e.g., columns starting with 'cer', 'tu', etc.)
+sample_columns <- grep("^(GG|GT|TT).*\\.x$", colnames(M2_int_all), value = TRUE)
+
+# Identify columns ending in .x and .y
+x_cols <- grep("\\.x$", colnames(M2_int_all), value = TRUE)
+y_cols <- gsub("\\.x$", ".y", x_cols)  # Create corresponding .y column names
+
+# Perform element-wise division for matching columns
+for (i in seq_along(x_cols)) {
+  M2_int_all[[x_cols[i]]] <- M2_int_all[[x_cols[i]]] / M2_int_all[[y_cols[i]]]
+}
+
+# Optional: Remove the .x suffix from column names for clarity
+colnames(M2_int_all) <- gsub("\\.x$", "", colnames(M2_int_all))
+
+M2_int_stdnorm <- M2_int_all %>% 
+  select(-StdName, -matches("\\.y$"))
+M2_int_stdnorm[M2_int_stdnorm == 0] <- NA
+
+
+# Merge the "Con" column from M2_std_dict into M2_int_all using StdName
+M2_conc <- merge(M2_int_all, M2_std_dict[, c("Lipid", "Con")], 
+                    by.x = "StdName", by.y = "Lipid", all.x = TRUE)
+
+# Identify sample columns that need to be multiplied by "Con"
+sample_columns <- grep("^(GG|GT|TT).*", colnames(M2_int_all), value = TRUE)
+
+# Multiply each sample column by the corresponding "Con" value
+for (col in sample_columns) {
+  M2_conc[[col]] <- M2_conc[[col]] * M2_conc$Con
+}
+
+# Remove the "Con" column after multiplication if no longer needed
+M2_conc$Con <- NULL
+
+M2_conc <- M2_conc %>%
+  select(-StdName, -matches("\\.y$"))
+M2_conc[M2_conc == 0] <- NA
+
+```
+
+### Standard Normalized Data
+
+This creates a graph and output of the standard normalized intensities values for each lipid.
+
+```{r standard norm merge and graph}
+
+#merge Method 1 and Method 2 Std Norm data
+int_all <- full_join(M1_int_stdnorm, M2_int_stdnorm, by = names(M1_int_stdnorm))
+
+# Convert from wide to long format
+int_all_long <- int_all %>%
+  pivot_longer(cols = -Lipid, names_to = "Sample", values_to = "Intensity")
+
+# Apply log2 transformation (adding 1 to avoid log(0) issues)
+int_all_long <- int_all_long %>%
+  mutate(Log2_Intensity = log2(Intensity)) 
+
+
+# Define sample groups
+int_all_long <- int_all_long %>%
+  mutate(Sample_Group = case_when(
+   grepl("^GG", Sample) ~ "GG",
+    grepl("^GT", Sample) ~ "GT",
+    grepl("^TT", Sample) ~ "TT"
+  ))
+
+
+# Boxplot
+ggplot(int_all_long, aes(x = Sample, y = Log2_Intensity, fill = Sample_Group)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.7) +  # Boxplot
+  scale_fill_manual(values = group_colors) +
+  theme_bw() +  # Clean theme
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5)) +  # Rotate x labels
+  labs(title = "Normalized Lipid Log2Intensity Distribution by Sample",
+       x = "Sample",
+       y = "Intensity")
+
+
+#write standard-normalized data output
+int_all <- int_all %>% remove_rownames %>% column_to_rownames(var="Lipid")
+
+write.csv(int_all, "standard_normalized_m1_m2_data.csv")
+
+```
+
+### Concentration Data
+
+This creates a graph and output of the standard normalized intensities values for each lipid.
+
+```{r conc merge and graph}
+
+#merge Method 1 and Method 2 Std Norm data
+conc_all <- full_join(M1_conc, M2_conc, by = names(M1_conc))
+
+# Convert from wide to long format
+conc_all_long <- conc_all %>%
+  pivot_longer(cols = -Lipid, names_to = "Sample", values_to = "Intensity")
+
+# Apply log2 transformation (adding 1 to avoid log(0) issues)
+conc_all_long <- conc_all_long %>%
+  mutate(Log2_Intensity = log2(Intensity)) 
+
+# Define sample groups
+conc_all_long <- conc_all_long %>%
+  mutate(Sample_Group = case_when(
+ grepl("^GG", Sample) ~ "GG",
+    grepl("^GT", Sample) ~ "GT",
+    grepl("^TT", Sample) ~ "TT"
+  ))
+
+
+# Boxplot
+ggplot(conc_all_long, aes(x = Sample, y = Log2_Intensity, fill = Sample_Group)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.7) +  # Boxplot
+  scale_fill_manual(values = group_colors) +
+  theme_bw() +  # Clean theme
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5)) +  # Rotate x labels
+  labs(title = "Concentrations Distribution by Sample",
+       x = "Sample",
+       y = "Concentration")
+
+#write standard-normalized data output
+conc_all <- conc_all %>% remove_rownames %>% column_to_rownames(var="Lipid")
+
+#write standard-normalized data output
+write.csv(conc_all, "concentration_m1_m2_data.csv")
+```
