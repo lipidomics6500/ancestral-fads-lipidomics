@@ -1,4 +1,4 @@
-[README.md](https://github.com/user-attachments/files/36059690/README.md)
+
 # Ancestral FADS lipidomics
 
 Analysis code for the manuscript *"An Ancestral FADS Haplotype Defines a Distinct Form of Cardiometabolic Disease Driven by Carbohydrate-sensitive Dyslipidemia in Latinos of Mexican Ancestry"*.
