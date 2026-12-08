@@ -53,12 +53,14 @@ quarto render statistical-analysis-volcano-ajuste.qmd
 Rscript lolipop_TG.R
 Rscript Volcano_TG_db.R
 ```
+Expected run time: 5 minutes on a standard desktop computer.
 
 ## Demo
 
 Input: FADS_EXP1_lipids.xlsx and finaldata.csv (place both in 1-Archivos/).
 Run: quarto render statistical-analysis-volcano-ajuste.qmd
 Expected output: see the expected_output/ folder.
+Expected run time: 2 minutes on a standard desktop computer.
 
 ## License
 
