@@ -30,7 +30,6 @@ install.packages(c("tidyverse", "readxl", "openxlsx", "ggrepel",
 | 7 | `Volcano_TG_db.R` | `2-output/stat_results_logfc_0.5.csv` | TG volcano plot, significant TG table |
 | - | `lollipop-script_from_csv_fixed.R` | `lolipop_ALL_TT_vs_GG.csv` | Multi-class lollipop panel |
 
-Step numbers match the script file names.
 
 ### Manual steps
 
