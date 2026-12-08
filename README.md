@@ -19,6 +19,7 @@ Serum lipids were profiled by FIA-DMS-MS/MS (SCIEX QTRAP 6500+) and compared acr
 install.packages(c("tidyverse", "readxl", "openxlsx", "ggrepel",
                    "patchwork", "pheatmap", "RColorBrewer", "svglite", "car"))
 ```
+Typical install time: 1 minute
 
 ## Workflow
 
@@ -53,7 +54,6 @@ quarto render statistical-analysis-volcano-ajuste.qmd
 Rscript lolipop_TG.R
 Rscript Volcano_TG_db.R
 ```
-Expected run time: 5 minutes on a standard desktop computer.
 
 ## Demo
 
