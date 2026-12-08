@@ -25,9 +25,9 @@ install.packages(c("tidyverse", "readxl", "openxlsx", "ggrepel",
 | Step | Script | Main input | Main output |
 |---|---|---|---|
 | 0 | SLA (external) | mzML files (converted from WIFF with ProteoWizard) | Lipid concentration tables (`FADS_EXP1_lipids.xlsx`) |
-| 3 | `3-statistical-analysis-volcano-ajuste.qmd` | `1-Archivos/FADS_EXP1_lipids.xlsx`, `1-Archivos/finaldata.csv` | `2-output_final/` (statistics), `3-figures_final/` (volcano plots) |
-| 6 | `6-lolipop_TG.R` | `2-output/stat_results_logfc_0.5.csv` | TG lollipop plot |
-| 7 | `7-Volcano_TG_db.R` | `2-output/stat_results_logfc_0.5.csv` | TG volcano plot, significant TG table |
+| 3 | `statistical-analysis-volcano-ajuste.qmd` | `1-Archivos/FADS_EXP1_lipids.xlsx`, `1-Archivos/finaldata.csv` | `2-output_final/` (statistics), `3-figures_final/` (volcano plots) |
+| 6 | `lolipop_TG.R` | `2-output/stat_results_logfc_0.5.csv` | TG lollipop plot |
+| 7 | `Volcano_TG_db.R` | `2-output/stat_results_logfc_0.5.csv` | TG volcano plot, significant TG table |
 | - | `lollipop-script_from_csv_fixed.R` | `lolipop_ALL_TT_vs_GG.csv` | Multi-class lollipop panel |
 
 Step numbers match the script file names.
@@ -50,9 +50,9 @@ Step numbers match the script file names.
 Place the inputs as listed above, set the repository root as the working directory, and run the scripts in order:
 
 ```bash
-quarto render 3-statistical-analysis-volcano-ajuste.qmd
-Rscript 6-lolipop_TG.R
-Rscript 7-Volcano_TG_db.R
+quarto render statistical-analysis-volcano-ajuste.qmd
+Rscript lolipop_TG.R
+Rscript Volcano_TG_db.R
 ```
 
 ## License
