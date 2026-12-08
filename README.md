@@ -54,6 +54,12 @@ Rscript lolipop_TG.R
 Rscript Volcano_TG_db.R
 ```
 
+## Demo
+
+Input: FADS_EXP1_lipids.xlsx and finaldata.csv (place both in 1-Archivos/).
+Run: quarto render statistical-analysis-volcano-ajuste.qmd
+Expected output: see the expected_output/ folder.
+
 ## License
 
 The code in this repository is released under the MIT License (see the LICENSE file).
